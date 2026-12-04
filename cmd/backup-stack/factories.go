@@ -57,7 +57,8 @@ func newK8sSource(cfg k8sTargetConfig) (*k8ssrc.Source, error) {
 	if err != nil {
 		return nil, fmt.Errorf("k8s client: %w", err)
 	}
-	return k8ssrc.New(k8ssrc.Config{Client: cli, Namespaces: cfg.Namespaces, ExcludeKinds: cfg.ExcludeKinds}), nil
+	return k8ssrc.New(k8ssrc.Config{Client: cli, Namespaces: cfg.Namespaces, ExcludeKinds: cfg.ExcludeKinds,
+		AgeRecipient: cfg.AgeRecipient, AllowPlaintextSecrets: cfg.AllowPlaintextSecrets}), nil
 }
 
 func newRestConfig(kubeconfigPath string) (*rest.Config, error) {

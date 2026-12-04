@@ -42,6 +42,9 @@ type k8sConfig struct {
 	KubeconfigPath string   `json:"kubeconfigPath"`
 	Namespaces     []string `json:"namespaces"`
 	ExcludeKinds   []string `json:"excludeKinds"`
+
+	AgeRecipient          string `json:"ageRecipient"`
+	AllowPlaintextSecrets bool   `json:"allowPlaintextSecrets"`
 }
 
 type sshConfig struct {
@@ -76,6 +79,9 @@ func (s *Server) viewTarget(t *store.Target) targetView {
 		}
 		n := 0
 		for _, k := range k8ssrc.KindNames() {
+			if k == "Secret" && c.AgeRecipient == "" && !c.AllowPlaintextSecrets {
+				continue
+			}
 			if !ex[k] {
 				n++
 			}
@@ -83,6 +89,14 @@ func (s *Server) viewTarget(t *store.Target) targetView {
 		v.Copies = fmt.Sprintf("The manifests to recreate it (%d kinds: ConfigMaps, Secrets, Services, Deployments, StatefulSets, PVC claims, …). Not the files on its volumes, nor what its databases hold.", n)
 		if len(c.ExcludeKinds) > 0 {
 			v.Copies += " Leaves out " + strings.Join(c.ExcludeKinds, ", ") + "."
+		}
+		switch {
+		case c.AgeRecipient != "":
+			v.Copies += " Secrets are encrypted with age."
+		case c.AllowPlaintextSecrets:
+			v.Copies += " Secrets are stored unencrypted."
+		default:
+			v.Copies += " Secrets are left out (set ageRecipient to include them encrypted)."
 		}
 	case store.TypeSSHPath:
 		var c sshConfig
@@ -148,6 +162,11 @@ func (s *Server) validateTargetConfig(typ string, cfg json.RawMessage) error {
 		for _, k := range c.ExcludeKinds {
 			if !known[k] {
 				return fmt.Errorf("config: excludeKinds: unknown kind %q (one of %s)", k, strings.Join(k8ssrc.KindNames(), ", "))
+			}
+		}
+		if c.AgeRecipient != "" {
+			if err := k8ssrc.ValidateRecipient(c.AgeRecipient); err != nil {
+				return fmt.Errorf("config: %w", err)
 			}
 		}
 		if s.d.Clusters != nil && !s.d.Clusters.Known(c.KubeconfigPath) {
