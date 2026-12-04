@@ -151,3 +151,18 @@ func TestK8sSourceEveryKindCleanedForRestore(t *testing.T) {
 		t.Fatalf("claim keeps its binding: %s", b)
 	}
 }
+
+// BACKS-1: a Config with no extra settings must not put Secrets in the backup.
+func TestK8sSourceExcludesSecretsByDefault(t *testing.T) {
+	src := New(Config{Client: seededClient(), Namespaces: []string{"ns1"}})
+
+	cat, err := src.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range cat.Items {
+		if strings.HasPrefix(it.Path, "Secret/") {
+			t.Fatalf("default config backed up a Secret unencrypted: %s", it.Path)
+		}
+	}
+}
