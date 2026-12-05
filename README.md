@@ -49,8 +49,19 @@ Every run records bytes, files, errors, duration and transfer rate.
   a kubeconfig file in `BACKUP_STACK_KUBE_DIR` (the `backup-stack-kubeconfigs`
   Secret, one key per cluster, mounted at `/etc/backup-stack/kube/<cluster>`).
   The API refuses a path that is not one of these clusters (`GET
-  /v1/clusters`). Secrets are included by default; set
-  `excludeKinds: ["Secret"]` to leave them out.
+  /v1/clusters`).
+
+  **Secrets are left out by default** (the run logs
+  `Secrets are NOT backed up`). To include them, set `ageRecipient` to one
+  or more comma-separated [age](https://age-encryption.org) public keys
+  (`age1…`): each Secret is then stored as an ASCII-armored age file and
+  restored with `age -d -i key.txt`. Keep the private key off the backup
+  host and sink. An invalid recipient fails the run rather than falling back
+  to plaintext. For local development only, `"allowPlaintextSecrets": true`
+  stores Secrets unencrypted; it is off by default.
+  ```json
+  {"namespaces": ["wiki"], "ageRecipient": "age1…"}
+  ```
 
   This copies **manifests, not data**. A PVC is saved as a claim, not as the
   files on it, and a database's contents are not included. The UI's

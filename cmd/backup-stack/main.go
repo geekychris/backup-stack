@@ -196,6 +196,10 @@ type k8sTargetConfig struct {
 	KubeconfigPath string   `json:"kubeconfigPath"`
 	Namespaces     []string `json:"namespaces"`
 	ExcludeKinds   []string `json:"excludeKinds"`
+	// AgeRecipient: age public key(s) Secrets are encrypted to. Without it
+	// Secrets are left out unless AllowPlaintextSecrets is true.
+	AgeRecipient          string `json:"ageRecipient"`
+	AllowPlaintextSecrets bool   `json:"allowPlaintextSecrets"`
 }
 
 func buildSource(ctx context.Context, t *store.Target) (source.Source, error) {

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"filippo.io/age"
+	"filippo.io/age/armor"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,7 +39,7 @@ func int32Ptr(i int32) *int32 { return &i }
 
 func TestK8sSourceSnapshot(t *testing.T) {
 	cli := seededClient()
-	src := New(Config{Client: cli, Namespaces: []string{"ns1"}})
+	src := New(Config{Client: cli, Namespaces: []string{"ns1"}, AllowPlaintextSecrets: true})
 
 	cat, err := src.Snapshot(context.Background())
 	if err != nil {
@@ -149,5 +151,86 @@ func TestK8sSourceEveryKindCleanedForRestore(t *testing.T) {
 	b, _ = io.ReadAll(rc)
 	if strings.Contains(string(b), "wikidb-pv-volume") || strings.Contains(string(b), "Bound") {
 		t.Fatalf("claim keeps its binding: %s", b)
+	}
+}
+
+// BACKS-1: a Config with no extra settings must not put Secrets in the backup.
+func TestK8sSourceExcludesSecretsByDefault(t *testing.T) {
+	src := New(Config{Client: seededClient(), Namespaces: []string{"ns1"}})
+
+	cat, err := src.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range cat.Items {
+		if strings.HasPrefix(it.Path, "Secret/") {
+			t.Fatalf("default config backed up a Secret unencrypted: %s", it.Path)
+		}
+	}
+}
+
+func hasPath(cat catalog.Catalog, p string) bool {
+	for _, it := range cat.Items {
+		if it.Path == p {
+			return true
+		}
+	}
+	return false
+}
+
+func TestK8sSourceEncryptsSecretsWithRecipient(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := New(Config{Client: seededClient(), Namespaces: []string{"ns1"}, AgeRecipient: id.Recipient().String()})
+	cat, err := src.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasPath(cat, "Secret/ns1/sec") {
+		t.Fatalf("Secret missing with a recipient configured: %+v", cat.Items)
+	}
+	rc, err := src.Open(context.Background(), "Secret/ns1/sec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(rc)
+	if strings.Contains(string(b), "aHVudGVyMg") || strings.Contains(string(b), "hunter2") {
+		t.Fatalf("Secret stored in plaintext: %s", b)
+	}
+	r, err := age.Decrypt(armor.NewReader(strings.NewReader(string(b))), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := io.ReadAll(r)
+	if !strings.Contains(string(plain), "aHVudGVyMg") { // base64("hunter2")
+		t.Fatalf("decrypted Secret lacks its data: %s", plain)
+	}
+	// Other kinds stay readable.
+	rc, _ = src.Open(context.Background(), "ConfigMap/ns1/cfg")
+	b, _ = io.ReadAll(rc)
+	if !strings.Contains(string(b), `"k": "v"`) {
+		t.Fatalf("ConfigMap should not be encrypted: %s", b)
+	}
+}
+
+func TestK8sSourceSecretsNeedRecipientOrOptIn(t *testing.T) {
+	ctx := context.Background()
+	src := New(Config{Client: seededClient(), Namespaces: []string{"ns1"}})
+	if _, err := src.Open(ctx, "Secret/ns1/sec"); err == nil {
+		t.Fatal("Open of a Secret without recipient or opt-in must be refused")
+	}
+	opt := New(Config{Client: seededClient(), Namespaces: []string{"ns1"}, AllowPlaintextSecrets: true})
+	cat, err := opt.Snapshot(ctx)
+	if err != nil || !hasPath(cat, "Secret/ns1/sec") {
+		t.Fatalf("explicit opt-in should include Secrets: %v %+v", err, cat.Items)
+	}
+}
+
+func TestK8sSourceBadRecipientFailsClosed(t *testing.T) {
+	src := New(Config{Client: seededClient(), Namespaces: []string{"ns1"}, AgeRecipient: "not-a-key", AllowPlaintextSecrets: true})
+	if _, err := src.Snapshot(context.Background()); err == nil {
+		t.Fatal("invalid recipient must fail, not fall back to plaintext")
 	}
 }

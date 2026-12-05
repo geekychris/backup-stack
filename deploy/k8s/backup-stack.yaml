@@ -52,7 +52,8 @@ metadata:
   name: backup-stack
   namespace: backup
 ---
-# Read-only access to namespaced objects cluster-wide, Secrets included, so
+# Read-only access to namespaced objects cluster-wide. Secrets are readable
+# but only backed up age-encrypted (target ageRecipient), so
 # a k8s-namespace target can back up spark's own namespaces in-cluster.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

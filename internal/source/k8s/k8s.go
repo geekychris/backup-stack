@@ -18,9 +18,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"sort"
 	"strings"
 
+	"filippo.io/age"
+	"filippo.io/age/armor"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -33,10 +36,16 @@ type Config struct {
 	// Namespaces to back up (usually one per target).
 	Namespaces []string
 	// ExcludeKinds omits kinds (names from Kinds, e.g. "Secret") from the
-	// backup. Secrets are included by default: a backup that can't restore
-	// them isn't useful for disaster recovery, even though that means
-	// secret material is at rest wherever the Sink stores it.
+	// backup.
 	ExcludeKinds []string
+	// AgeRecipient is an age public key ("age1...") or several, comma
+	// separated. When set, Secrets are backed up, each encrypted to it
+	// (ASCII-armored age); restore them with `age -d -i <identity>`.
+	AgeRecipient string
+	// AllowPlaintextSecrets backs Secrets up unencrypted when no
+	// AgeRecipient is set. Off by default: without a recipient and without
+	// this opt-in, Secrets are left out of the backup (and the run logs it).
+	AllowPlaintextSecrets bool
 }
 
 // Kind is one object kind a Source captures.
@@ -76,7 +85,7 @@ var Kinds = []Kind{
 		get: func(ctx context.Context, c kubernetes.Interface, ns, n string) (any, error) {
 			return c.CoreV1().ConfigMaps(ns).Get(ctx, n, gopt)
 		}},
-	{Name: "Secret", APIVersion: "v1", About: "passwords, keys and certificates (stored as they are, base64)",
+	{Name: "Secret", APIVersion: "v1", About: "passwords, keys and certificates (only backed up age-encrypted, or when plaintext is explicitly allowed)",
 		list: func(ctx context.Context, c kubernetes.Interface, ns string) ([]any, error) {
 			l, err := c.CoreV1().Secrets(ns).List(ctx, lo)
 			if err != nil {
@@ -230,8 +239,10 @@ func kindByName(name string) (Kind, bool) {
 
 // Source backs up namespaced Kubernetes objects.
 type Source struct {
-	cfg      Config
-	excluded map[string]bool
+	cfg        Config
+	excluded   map[string]bool
+	recipients []age.Recipient
+	recipErr   error
 }
 
 // New builds a Source.
@@ -240,7 +251,71 @@ func New(cfg Config) *Source {
 	for _, k := range cfg.ExcludeKinds {
 		excluded[k] = true
 	}
-	return &Source{cfg: cfg, excluded: excluded}
+	s := &Source{cfg: cfg, excluded: excluded}
+	if strings.TrimSpace(cfg.AgeRecipient) != "" {
+		s.recipients, s.recipErr = parseRecipients(cfg.AgeRecipient)
+		if s.recipErr != nil {
+			// Fail closed: Snapshot and Open refuse rather than falling
+			// back to plaintext.
+			s.recipErr = fmt.Errorf("source/k8s: ageRecipient: %w", s.recipErr)
+		}
+	}
+	return s
+}
+
+// ValidateRecipient reports whether r is a valid AgeRecipient value.
+func ValidateRecipient(r string) error {
+	_, err := parseRecipients(r)
+	if err != nil {
+		return fmt.Errorf("ageRecipient: %w", err)
+	}
+	return nil
+}
+
+func parseRecipients(list string) ([]age.Recipient, error) {
+	var out []age.Recipient
+	for _, r := range strings.Split(list, ",") {
+		rec, err := age.ParseX25519Recipient(strings.TrimSpace(r))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+// skips reports whether kind k is left out of the backup, and why ("" when
+// it isn't). Secrets are left out unless they will be encrypted or the
+// plaintext opt-in is set.
+func (s *Source) skips(k Kind) string {
+	if s.excluded[k.Name] {
+		return "excluded by config"
+	}
+	if k.Name == "Secret" && len(s.recipients) == 0 && !s.cfg.AllowPlaintextSecrets {
+		return "no ageRecipient configured and allowPlaintextSecrets is off"
+	}
+	return ""
+}
+
+func (s *Source) encryptSecrets(k Kind) bool { return k.Name == "Secret" && len(s.recipients) > 0 }
+
+func (s *Source) encrypt(b []byte) ([]byte, error) {
+	var out bytes.Buffer
+	aw := armor.NewWriter(&out)
+	w, err := age.Encrypt(aw, s.recipients...)
+	if err != nil {
+		return nil, fmt.Errorf("source/k8s: encrypt: %w", err)
+	}
+	if _, err := w.Write(b); err != nil {
+		return nil, fmt.Errorf("source/k8s: encrypt: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return nil, fmt.Errorf("source/k8s: encrypt: %w", err)
+	}
+	if err := aw.Close(); err != nil {
+		return nil, fmt.Errorf("source/k8s: encrypt: %w", err)
+	}
+	return out.Bytes(), nil
 }
 
 // Close is a no-op; the client-go clientset owns no resource of ours to
@@ -322,9 +397,17 @@ func clean(k Kind, obj any) (map[string]any, bool, error) {
 // ExcludeKinds) across cfg.Namespaces.
 func (s *Source) Snapshot(ctx context.Context) (catalog.Catalog, error) {
 	var cat catalog.Catalog
+	if s.recipErr != nil {
+		return catalog.Catalog{}, s.recipErr
+	}
+	for _, k := range Kinds {
+		if why := s.skips(k); why != "" && !s.excluded[k.Name] {
+			log.Printf("source/k8s: %ss are NOT backed up: %s", k.Name, why)
+		}
+	}
 	for _, ns := range s.cfg.Namespaces {
 		for _, k := range Kinds {
-			if s.excluded[k.Name] {
+			if s.skips(k) != "" {
 				continue
 			}
 			objs, err := k.list(ctx, s.cfg.Client, ns)
@@ -365,6 +448,12 @@ func (s *Source) Open(ctx context.Context, path string) (io.ReadCloser, error) {
 	if !ok {
 		return nil, fmt.Errorf("source/k8s: unsupported kind %q", parts[0])
 	}
+	if s.recipErr != nil {
+		return nil, s.recipErr
+	}
+	if why := s.skips(k); why != "" {
+		return nil, fmt.Errorf("source/k8s: %s not backed up: %s", parts[0], why)
+	}
 	obj, err := k.get(ctx, s.cfg.Client, parts[1], parts[2])
 	if err != nil {
 		return nil, err
@@ -376,6 +465,11 @@ func (s *Source) Open(ctx context.Context, path string) (io.ReadCloser, error) {
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return nil, err
+	}
+	if s.encryptSecrets(k) {
+		if b, err = s.encrypt(b); err != nil {
+			return nil, err
+		}
 	}
 	return io.NopCloser(bytes.NewReader(b)), nil
 }
