@@ -14,7 +14,7 @@
 # never touched; only the database this run created is dropped (unless --keep).
 set -euo pipefail
 
-OBJECT= SCRATCH= JOB= ADDR= RUSER= RPATH= KEEP=0 BIN=${BACKUP_STACK_BIN:-backup-stack}
+OBJECT='' SCRATCH='' JOB='' ADDR='' RUSER='' RPATH='' KEEP=0 BIN=${BACKUP_STACK_BIN:-backup-stack}
 die() { echo "restore-drill: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -45,6 +45,7 @@ fi
 
 WORK=$(mktemp -d)
 CREATED=0
+# shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
   rm -rf "$WORK"
   if [ "$CREATED" = 1 ] && [ "$KEEP" = 0 ]; then dropdb --if-exists "$SCRATCH" && echo "dropped $SCRATCH"; fi
