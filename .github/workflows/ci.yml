@@ -1,0 +1,27 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      RESTIC_VERSION: "0.18.1"
+      # Same pin as the Dockerfile (amd64). Change both together.
+      RESTIC_SHA256: 680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install pinned restic
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/restic.bz2" "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_amd64.bz2"
+          echo "${RESTIC_SHA256}  $RUNNER_TEMP/restic.bz2" | sha256sum -c -
+          bunzip2 -c "$RUNNER_TEMP/restic.bz2" > "$RUNNER_TEMP/restic"
+          chmod 0755 "$RUNNER_TEMP/restic"
+          echo "RESTIC=$RUNNER_TEMP/restic" >> "$GITHUB_ENV"
+      - name: Vet and format
+        run: go vet ./... && test -z "$(gofmt -l .)"
+      - name: Tests (restic is mandatory here, a missing binary is a failure)
+        run: go test -race -count=1 ./... && make test-offsite

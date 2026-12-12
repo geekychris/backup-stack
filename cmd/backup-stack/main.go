@@ -10,6 +10,7 @@
 //	backup-stack sync <sync-job-id>
 //	backup-stack restore <target-id> <run-id> <dest-dir>
 //	backup-stack discover
+//	backup-stack offsite snapshots|restore ...   (the encrypted off-site copy)
 //
 // See README.md for configuration (environment variables) and the full
 // command reference.
@@ -55,7 +56,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: backup-stack <serve|targets|run|sync|restore|discover> ...")
+		return errors.New("usage: backup-stack <serve|targets|run|sync|restore|discover|offsite> ...")
 	}
 	ctx := context.Background()
 	switch args[0] {
@@ -71,6 +72,8 @@ func run(args []string) error {
 		return cmdRestore(ctx, args[1:])
 	case "discover":
 		return cmdDiscover(ctx, args[1:])
+	case "offsite":
+		return cmdOffsite(ctx, args[1:])
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -142,8 +145,10 @@ func newSyncRunner(st *store.Store, sinks map[string]s3Config) *syncpkg.Runner {
 		}
 	}
 	return &syncpkg.Runner{
-		Store:     st,
-		RsyncPath: rsync,
+		Store:      st,
+		RsyncPath:  rsync,
+		ResticPath: resticBinary(),
+		Offsite:    offsiteSettings(),
 		Sinks: func(name string) (syncpkg.S3Config, string, error) {
 			c, ok := sinks[name]
 			if !ok {
@@ -286,7 +291,7 @@ func cmdServe(ctx context.Context, args []string) error {
 		Sinks: sinkInfos(sinks),
 		Token: token,
 	})
-	webHandler := &webui.Handler{Store: st, CloudStackConfigured: os.Getenv("CLOUDSTACK_URL") != ""}
+	webHandler := &webui.Handler{Store: st, CloudStackConfigured: os.Getenv("CLOUDSTACK_URL") != "", Progress: syncRunner.ProgressFor}
 
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", apiServer)

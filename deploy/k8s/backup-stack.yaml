@@ -11,6 +11,11 @@
 #     or any BACKUP_STACK_S3_* to override the ConfigMap below.
 #   backup-stack-ssh (optional): id_ed25519 + known_hosts for ssh-path targets
 #     and ssh sync endpoints, mounted at /etc/backup-stack/ssh.
+#   backup-stack-offsite (optional): the encrypted off-site copy to pi-sf
+#     (docs/offsite-backups.md). Files: password (the restic repository
+#     password), id_ed25519 (key of the backup-offsite account on pi-sf),
+#     known_hosts (pi-sf's pinned host key), mounted at /etc/backup-stack/offsite.
+#     Without it restic sync jobs fail with a clear error; nothing else is affected.
 #   backup-stack-kubeconfigs (optional): kubeconfig files for other clusters'
 #     k8s-namespace targets ("kubeconfigPath": "/etc/backup-stack/kube/<file>");
 #     spark itself is reached in-cluster with the ServiceAccount below.
@@ -45,6 +50,20 @@ spec:
   resources:
     requests:
       storage: 2Gi
+---
+# Where the off-site job mirrors lab-backups before each restic backup (one
+# subdirectory per job). Sized for the bucket plus headroom; see the docs.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backup-stack-offsite-staging
+  namespace: backup
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: @STORAGE_CLASS@
+  resources:
+    requests:
+      storage: 20Gi
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -137,11 +156,21 @@ spec:
             # Used when an ssh target/endpoint doesn't name its own.
             - {name: BACKUP_STACK_SSH_KEY, value: /etc/backup-stack/ssh/id_ed25519}
             - {name: BACKUP_STACK_SSH_KNOWN_HOSTS, value: /etc/backup-stack/ssh/known_hosts}
+            # The encrypted off-site copy (restic job type). Its own key and
+            # host key: never the lab ssh key above.
+            - {name: BACKUP_STACK_RESTIC, value: /usr/local/bin/restic}
+            - {name: BACKUP_STACK_OFFSITE_PASSWORD_FILE, value: /etc/backup-stack/offsite/password}
+            - {name: BACKUP_STACK_OFFSITE_KEY, value: /etc/backup-stack/offsite/id_ed25519}
+            - {name: BACKUP_STACK_OFFSITE_KNOWN_HOSTS, value: /etc/backup-stack/offsite/known_hosts}
+            - {name: BACKUP_STACK_OFFSITE_STAGING, value: /staging}
+            - {name: BACKUP_STACK_OFFSITE_CACHE, value: /staging/.restic-cache}
           volumeMounts:
             - {name: data, mountPath: /data}
             - {name: tmp, mountPath: /tmp}
             - {name: ssh, mountPath: /etc/backup-stack/ssh, readOnly: true}
             - {name: kube, mountPath: /etc/backup-stack/kube, readOnly: true}
+            - {name: offsite, mountPath: /etc/backup-stack/offsite, readOnly: true}
+            - {name: staging, mountPath: /staging}
           readinessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 10
@@ -167,6 +196,10 @@ spec:
           secret: {secretName: backup-stack-ssh, optional: true, defaultMode: 0440}
         - name: kube
           secret: {secretName: backup-stack-kubeconfigs, optional: true, defaultMode: 0440}
+        - name: offsite
+          secret: {secretName: backup-stack-offsite, optional: true, defaultMode: 0440}
+        - name: staging
+          persistentVolumeClaim: {claimName: backup-stack-offsite-staging}
 ---
 # The UI and API on the LAN (bearer token, or cloud-stack's app proxy, which
 # reaches it in-cluster at backup-stack.backup.svc.cluster.local:8481).

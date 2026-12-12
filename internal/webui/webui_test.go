@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/geekychris/backup-stack/internal/offsite"
+
 	"github.com/geekychris/backup-stack/internal/store"
 )
 
@@ -114,5 +116,40 @@ func TestIndexUnderForwardedPrefix(t *testing.T) {
 		if strings.Contains(rec.Body.String(), "<base") {
 			t.Errorf("prefix %q produced a base href", evil)
 		}
+	}
+}
+
+func TestIndexRendersOffsiteProgress(t *testing.T) {
+	st, err := store.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	j := &store.SyncJob{ID: "sync_off", Name: "offsite", Enabled: true,
+		SourceConfig: []byte(`{"type":"s3","bucket":"lab-backups"}`),
+		DestConfig:   []byte(`{"type":"restic","addr":"pi-sf:22","user":"backup-offsite","path":"/repo"}`)}
+	if err := st.CreateSyncJob(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{Store: st, Progress: func(id string) *offsite.Progress {
+		if id == "sync_off" {
+			return &offsite.Progress{Phase: "backup", Percent: 37.5}
+		}
+		return nil
+	}}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	body := rec.Body.String()
+	if !strings.Contains(body, `<progress max="100" value="37">`) || !strings.Contains(body, "s3-&gt;restic") && !strings.Contains(body, "s3->restic") {
+		t.Errorf("progress bar / kind missing:\n%s", body)
+	}
+	if !strings.Contains(body, "progressView") {
+		t.Error("rich UI lacks the progress renderer")
+	}
+	h.Progress = nil
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if strings.Contains(rec.Body.String(), `<progress max="100" value=`) && strings.Contains(rec.Body.String(), "(backup)") {
+		t.Error("progress shown while idle")
 	}
 }

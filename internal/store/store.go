@@ -102,7 +102,8 @@ type SyncJob struct {
 type SyncRun struct {
 	ID    string `json:"id"`
 	JobID string `json:"jobId"`
-	// Method is how the files moved: "rsync" or "native".
+	// Method is how the files moved: "rsync", "native", "restic", or
+	// "restic+maintenance" (a restic run that also pruned and checked).
 	Method     string         `json:"method"`
 	State      string         `json:"state"`
 	Error      string         `json:"error,omitempty"`

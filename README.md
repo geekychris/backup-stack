@@ -193,6 +193,16 @@ only files the filters include: an exclude rule means "not this job's
 business", never "delete it". A per-file error is counted and the run carries
 on. A run with any error is recorded as failed, with sample messages.
 
+### Off-site encrypted copy (restic over SFTP)
+
+A sync job whose destination is `{"type":"restic","addr":"host:22","user":"...","path":"/repo"}`
+(source: an s3 bucket) keeps an encrypted, deduplicated, retention-managed
+copy of `lab-backups` on another site (pi-sf), with a weekly prune and check, a
+rate-limited first copy and live progress. The repository password, SSH key and
+pinned host key come from the `backup-stack-offsite` Secret, never from the job
+or the database. Full guide, restore drill, password rotation and the list of
+person-approved deployment steps: [docs/offsite-backups.md](docs/offsite-backups.md).
+
 ## Filters
 
 A filter list is an ordered list of rules:
@@ -250,6 +260,9 @@ one concurrency limit (`BACKUP_STACK_CONCURRENCY`, default 4).
 | `BACKUP_STACK_SINKS_JSON` | `{"<name>": {"endpoint","bucket","accessKey","secretKey","prefix","useSSL","createBucket"}}`: named S3 sinks that a target's `sinkRef` (default `primary`) or an s3 endpoint's `sink` selects |
 | `BACKUP_STACK_S3_*` | shorthand for one sink named `primary` when `BACKUP_STACK_SINKS_JSON` isn't set (`_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY`, `_SECRET_KEY`, `_PREFIX`, `_USE_SSL`, `_CREATE_BUCKET`) |
 | `BACKUP_STACK_SSH_KEY`, `BACKUP_STACK_SSH_KNOWN_HOSTS` | default SSH key and known_hosts for ssh targets and endpoints |
+| `BACKUP_STACK_RESTIC` | restic binary path, or `off` (default: `restic` on `PATH`); needed by restic sync jobs only |
+| `BACKUP_STACK_OFFSITE_PASSWORD_FILE`, `_KEY`, `_KNOWN_HOSTS` | files (a mounted Secret) holding the restic repository password, the SSH key for the off-site account and its pinned host key; no fallback to the lab ssh key |
+| `BACKUP_STACK_OFFSITE_STAGING`, `_CACHE` | persistent directory the bucket is mirrored into before each restic backup, and restic's cache |
 | `BACKUP_STACK_RSYNC` | rsync binary path, or `off` (default: `rsync` on `PATH`) |
 | `BACKUP_STACK_CLUSTER_NAME` | what to call the cluster the service runs in (default `local`; `spark` in the manifest) |
 | `BACKUP_STACK_KUBE_DIR` | directory of kubeconfig files, one per other cluster, named after it (default `/etc/backup-stack/kube`) |
@@ -341,6 +354,7 @@ backup-stack run [--full] <target-id>
 backup-stack sync <sync-job-id>
 backup-stack restore <target-id> <run-id> <dest-dir>
 backup-stack discover
+backup-stack offsite snapshots|restore [--job <id> | --addr H --user U --path P] [--snapshot ID] [--include KEY]... --target DIR
 ```
 
 ## Scope cuts

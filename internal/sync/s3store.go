@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -15,6 +16,8 @@ import (
 type ObjectInfo struct {
 	Key  string
 	Size int64
+	// LastModified is the object's upload time (zero if the store has none).
+	LastModified time.Time
 }
 
 // ObjectStore is the object-storage surface an S3Tree needs; S3Store
@@ -79,7 +82,7 @@ func (s *S3Store) List(ctx context.Context, prefix string) ([]ObjectInfo, error)
 		if obj.Err != nil {
 			return nil, obj.Err
 		}
-		out = append(out, ObjectInfo{Key: obj.Key, Size: obj.Size})
+		out = append(out, ObjectInfo{Key: obj.Key, Size: obj.Size, LastModified: obj.LastModified})
 	}
 	return out, nil
 }
@@ -115,6 +118,10 @@ func (s *S3Store) Delete(ctx context.Context, key string) error {
 type S3Tree struct {
 	Store  ObjectStore
 	Prefix string
+	// UseLastModified makes List report each object's LastModified as its
+	// ModTime, so an overwritten object of the same size is noticed. Off by
+	// default: other syncs compare S3 objects by size only.
+	UseLastModified bool
 }
 
 var _ Tree = (*S3Tree)(nil)
@@ -127,8 +134,8 @@ func (t *S3Tree) dirPrefix() string {
 	return p + "/"
 }
 
-// List implements Tree. S3 objects carry no comparable modification time,
-// so a changed object is detected by size only.
+// List implements Tree. S3 objects carry no source modification time, so
+// unless UseLastModified is set a changed object is detected by size only.
 func (t *S3Tree) List(ctx context.Context) (map[string]Entry, error) {
 	objs, err := t.Store.List(ctx, t.dirPrefix())
 	if err != nil {
@@ -141,7 +148,11 @@ func (t *S3Tree) List(ctx context.Context) (map[string]Entry, error) {
 		if rel == "" || strings.HasSuffix(rel, "/") {
 			continue
 		}
-		out[rel] = Entry{Size: o.Size}
+		e := Entry{Size: o.Size}
+		if t.UseLastModified {
+			e.ModTime = o.LastModified
+		}
+		out[rel] = e
 	}
 	return out, nil
 }
