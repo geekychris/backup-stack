@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"time"
 
+	"github.com/geekychris/backup-stack/internal/offsite"
 	"github.com/geekychris/backup-stack/internal/runstats"
 	"github.com/geekychris/backup-stack/internal/store"
 )
@@ -15,6 +17,10 @@ import (
 const (
 	MethodRsync  = "rsync"
 	MethodNative = "native"
+	// MethodRestic is a nightly encrypted off-site copy; MethodResticMaint
+	// is one that also pruned and checked the repository (weekly).
+	MethodRestic      = "restic"
+	MethodResticMaint = "restic+maintenance"
 )
 
 // Runner executes sync jobs and records each run (with its stats) in a
@@ -31,6 +37,35 @@ type Runner struct {
 	OpenTree func(ctx context.Context, e Endpoint) (Tree, error)
 	// NewRunID defaults to a random id.
 	NewRunID func() string
+
+	// ResticPath is the restic binary ("" = restic jobs fail with a clear
+	// error; other jobs are unaffected).
+	ResticPath string
+	// Offsite is the credentials and local paths restic jobs use.
+	Offsite ResticSettings
+	// Progress is the live progress of running restic jobs.
+	Progress offsite.Registry
+	// Now defaults to time.Now; injectable for tests.
+	Now func() time.Time
+	// Logger defaults to slog.Default().
+	Logger *slog.Logger
+}
+
+// ProgressFor is job's live progress, nil when it is not running one.
+func (r *Runner) ProgressFor(jobID string) *offsite.Progress { return r.Progress.Get(jobID) }
+
+func (r *Runner) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func (r *Runner) logger() *slog.Logger {
+	if r.Logger != nil {
+		return r.Logger
+	}
+	return slog.Default()
 }
 
 func (r *Runner) newRunID() string {
@@ -90,6 +125,9 @@ func (r *Runner) execute(ctx context.Context, j *store.SyncJob) (string, runstat
 		return MethodNative, st, fmt.Errorf("source %s: %w", srcEP, err)
 	}
 	defer src.Close()
+	if dstEP.Type == TypeRestic {
+		return r.runRestic(ctx, j, srcEP, dstEP, src)
+	}
 	dst, err := r.open(ctx, dstEP)
 	if err != nil {
 		return MethodNative, st, fmt.Errorf("destination %s: %w", dstEP, err)

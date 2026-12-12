@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/geekychris/backup-stack/internal/offsite"
 	"github.com/geekychris/backup-stack/internal/sshconn"
 )
 
@@ -16,6 +17,9 @@ const (
 	TypeS3  = "s3"
 	TypeDir = "dir" // a directory local to backup-stack (in Kubernetes: a mounted volume)
 	TypeSSH = "ssh" // a directory on a remote host over SSH
+	// TypeRestic is an encrypted restic repository on a remote host over
+	// SFTP (a destination only; see restic_run.go).
+	TypeRestic = "restic"
 )
 
 // Endpoint is one side of a sync job, as stored in a job's sourceConfig /
@@ -51,6 +55,52 @@ type Endpoint struct {
 	Prefix       string `json:"prefix,omitempty"`
 	UseSSL       bool   `json:"useSSL,omitempty"`
 	CreateBucket bool   `json:"createBucket,omitempty"`
+
+	// restic: addr, user and path (above) locate the repository; the
+	// password, SSH key and pinned host key come from the mounted Secret
+	// (BACKUP_STACK_OFFSITE_*), never from the job. Zero retention values
+	// mean the defaults (14 daily, 8 weekly, 12 monthly).
+	KeepDaily          int  `json:"keepDaily,omitempty"`
+	KeepWeekly         int  `json:"keepWeekly,omitempty"`
+	KeepMonthly        int  `json:"keepMonthly,omitempty"`
+	LimitUploadKiBps   int  `json:"limitUploadKiBps,omitempty"`
+	FirstRunLimitKiBps int  `json:"firstRunLimitKiBps,omitempty"`
+	AllowEmpty         bool `json:"allowEmpty,omitempty"`
+}
+
+// resticFields are the only keys a restic endpoint config may carry.
+var resticFields = map[string]bool{
+	"type": true, "addr": true, "user": true, "path": true, "keepDaily": true, "keepWeekly": true,
+	"keepMonthly": true, "limitUploadKiBps": true, "firstRunLimitKiBps": true, "allowEmpty": true,
+}
+
+// checkResticFields rejects any field a restic endpoint must not have —
+// above all credentials and host-key opt-outs, which would otherwise be
+// stored in the database and echoed by the API.
+func checkResticFields(raw json.RawMessage) error {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	for k := range m {
+		if resticFields[k] {
+			continue
+		}
+		if k == "insecureSkipHostKeyCheck" {
+			return errors.New("restic endpoint: insecureSkipHostKeyCheck is not allowed; the host key is pinned in the mounted known_hosts")
+		}
+		return fmt.Errorf("restic endpoint: field %q is not allowed (the password, key and known_hosts come from the mounted Secret, never the job config)", k)
+	}
+	return nil
+}
+
+// Restic is e's off-site repository config.
+func (e Endpoint) Restic() offsite.Config {
+	return offsite.Config{
+		Addr: e.Addr, User: e.User, Path: e.Path,
+		KeepDaily: e.KeepDaily, KeepWeekly: e.KeepWeekly, KeepMonthly: e.KeepMonthly,
+		LimitUploadKiBps: e.LimitUploadKiBps, FirstRunLimitKiBps: e.FirstRunLimitKiBps,
+	}
 }
 
 // ParseEndpoint decodes and validates one endpoint config.
@@ -64,6 +114,11 @@ func ParseEndpoint(raw json.RawMessage) (Endpoint, error) {
 	}
 	if e.Type == "" {
 		e.Type = TypeS3
+	}
+	if e.Type == TypeRestic {
+		if err := checkResticFields(raw); err != nil {
+			return e, err
+		}
 	}
 	return e, e.Validate()
 }
@@ -86,8 +141,10 @@ func (e Endpoint) Validate() error {
 		if e.Sink == "" && e.Bucket == "" {
 			return errors.New("s3 endpoint: set sink (a configured sink's name) or bucket")
 		}
+	case TypeRestic:
+		return e.Restic().Validate()
 	default:
-		return fmt.Errorf("unknown endpoint type %q (want dir, ssh or s3)", e.Type)
+		return fmt.Errorf("unknown endpoint type %q (want dir, ssh, s3 or restic)", e.Type)
 	}
 	return nil
 }
@@ -112,6 +169,8 @@ func (e Endpoint) String() string {
 		return "dir:" + e.Path
 	case TypeSSH:
 		return "ssh:" + e.User + "@" + e.Addr + ":" + e.Path
+	case TypeRestic:
+		return "restic:" + e.User + "@" + e.Addr + ":" + e.Path
 	default:
 		where := e.Sink
 		if where == "" {
@@ -166,6 +225,12 @@ func ValidateJob(src, dst json.RawMessage) error {
 	if err != nil {
 		return fmt.Errorf("destConfig: %w", err)
 	}
+	if s.Type == TypeRestic {
+		return errors.New("sourceConfig: a restic repository can only be a destination")
+	}
+	if d.Type == TypeRestic && s.Type != TypeS3 {
+		return fmt.Errorf("destConfig: a restic destination copies an s3 bucket, not %q", s.Type)
+	}
 	if same(s, d) {
 		return fmt.Errorf("source and destination are the same place (%s)", s)
 	}
@@ -178,6 +243,8 @@ type SinkResolver func(name string) (S3Config, string, error)
 // openTree connects e.
 func openTree(ctx context.Context, e Endpoint, sinks SinkResolver) (Tree, error) {
 	switch e.Type {
+	case TypeRestic:
+		return nil, errors.New("a restic endpoint is not a file tree")
 	case TypeDir:
 		return &LocalTree{Root: e.Path}, nil
 	case TypeSSH:

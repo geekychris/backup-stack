@@ -25,6 +25,7 @@ import (
 	"github.com/geekychris/backup-stack/internal/cloudstackinfra"
 	"github.com/geekychris/backup-stack/internal/clusters"
 	"github.com/geekychris/backup-stack/internal/filter"
+	"github.com/geekychris/backup-stack/internal/offsite"
 	"github.com/geekychris/backup-stack/internal/runstats"
 	"github.com/geekychris/backup-stack/internal/sink"
 	"github.com/geekychris/backup-stack/internal/source"
@@ -383,10 +384,21 @@ type syncJobView struct {
 	Kind string `json:"kind"`
 	From string `json:"from"` // the source, in words
 	To   string `json:"to"`
+	// Progress is a restic copy's live progress; absent when none is running.
+	Progress *offsite.Progress `json:"progress,omitempty"`
 }
 
-func viewSyncJob(j *store.SyncJob) syncJobView {
+// progressSource is implemented by a SyncRunner that reports live progress
+// (internal/sync.Runner does, for restic jobs).
+type progressSource interface {
+	ProgressFor(jobID string) *offsite.Progress
+}
+
+func (s *Server) viewSyncJob(j *store.SyncJob) syncJobView {
 	v := syncJobView{SyncJob: j, Kind: syncpkg.JobKind(j.SourceConfig, j.DestConfig)}
+	if ps, ok := s.d.Sync.(progressSource); ok {
+		v.Progress = ps.ProgressFor(j.ID)
+	}
 	if e, err := syncpkg.ParseEndpoint(j.SourceConfig); err == nil {
 		v.From = e.String()
 	}
@@ -411,7 +423,7 @@ func (s *Server) listSyncJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]syncJobView, 0, len(list))
 	for _, j := range list {
-		out = append(out, viewSyncJob(j))
+		out = append(out, s.viewSyncJob(j))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -452,7 +464,7 @@ func (s *Server) createSyncJob(w http.ResponseWriter, r *http.Request) {
 		writeSaveErr(w, err, "sync job", j.Name)
 		return
 	}
-	writeJSON(w, http.StatusCreated, viewSyncJob(j))
+	writeJSON(w, http.StatusCreated, s.viewSyncJob(j))
 }
 
 func (s *Server) getSyncJob(w http.ResponseWriter, r *http.Request) {
@@ -461,7 +473,7 @@ func (s *Server) getSyncJob(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, viewSyncJob(j))
+	writeJSON(w, http.StatusOK, s.viewSyncJob(j))
 }
 
 func (s *Server) updateSyncJob(w http.ResponseWriter, r *http.Request) {
@@ -509,7 +521,7 @@ func (s *Server) updateSyncJob(w http.ResponseWriter, r *http.Request) {
 		writeSaveErr(w, err, "sync job", existing.Name)
 		return
 	}
-	writeJSON(w, http.StatusOK, viewSyncJob(existing))
+	writeJSON(w, http.StatusOK, s.viewSyncJob(existing))
 }
 
 func (s *Server) deleteSyncJob(w http.ResponseWriter, r *http.Request) {

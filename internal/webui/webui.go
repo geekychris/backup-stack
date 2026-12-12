@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/geekychris/backup-stack/internal/offsite"
 	"github.com/geekychris/backup-stack/internal/store"
 	syncpkg "github.com/geekychris/backup-stack/internal/sync"
 )
@@ -59,6 +60,16 @@ type SyncJobView struct {
 	Kind string // "dir->s3", ...
 	From string // short source description
 	To   string // short destination description
+	// Progress is a restic copy's live progress (nil when not running one).
+	Progress *offsite.Progress
+}
+
+// PercentInt is the progress as a whole percent, for the template.
+func (v SyncJobView) PercentInt() int {
+	if v.Progress == nil {
+		return 0
+	}
+	return int(v.Progress.Percent)
 }
 
 func newSyncJobView(j *store.SyncJob) SyncJobView {
@@ -104,6 +115,8 @@ type Handler struct {
 	// CloudStackConfigured controls whether the page offers the "discover
 	// from cloud-stack" action.
 	CloudStackConfigured bool
+	// Progress reports a running sync job's live progress (nil = none).
+	Progress func(jobID string) *offsite.Progress
 }
 
 // ServeHTTP implements http.Handler: the single index page at "/" (and
@@ -133,7 +146,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, j := range jobs {
-		data.SyncJobs = append(data.SyncJobs, newSyncJobView(j))
+		v := newSyncJobView(j)
+		if h.Progress != nil {
+			v.Progress = h.Progress(j.ID)
+		}
+		data.SyncJobs = append(data.SyncJobs, v)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmpl.ExecuteTemplate(w, "index.html", data); err != nil {

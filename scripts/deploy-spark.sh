@@ -78,6 +78,17 @@ EOF
 else
   echo "  backup-stack-ssh: present"
 fi
+if ! on "$kubectl -n backup get secret backup-stack-offsite >/dev/null 2>&1"; then
+  cat <<EOF
+  missing (optional, needed for the encrypted off-site copy to pi-sf; see docs/offsite-backups.md): Secret backup/backup-stack-offsite:
+    $kubectl -n backup create secret generic backup-stack-offsite \\
+      --from-file=password=<restic repository password file> \\
+      --from-file=id_ed25519=<private key of the backup-offsite account on pi-sf> \\
+      --from-file=known_hosts=<pi-sf's pinned host key line>
+EOF
+else
+  echo "  backup-stack-offsite: present"
+fi
 if ! on "$kubectl -n backup get secret backup-stack-kubeconfigs >/dev/null 2>&1"; then
   echo "  missing (optional, only for k8s-namespace targets on other clusters): Secret backup/backup-stack-kubeconfigs (one kubeconfig file per key)"
 else

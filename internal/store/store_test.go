@@ -361,3 +361,52 @@ func TestOpenMigratesOldSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestStoreOpenOldDB: the off-site (restic) feature needs no schema change:
+// a database written before it opens, its jobs scan unchanged, and the sync
+// tables have exactly the columns they had.
+func TestStoreOpenOldDB(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "old.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &SyncJob{ID: "sync_old", Name: "old", Enabled: true,
+		SourceConfig: []byte(`{"type":"dir","path":"/a"}`), DestConfig: []byte(`{"type":"s3","sink":"primary"}`)}
+	if err := s.CreateSyncJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	cols := func(table string) string {
+		rows, err := s.db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out string
+		for rows.Next() {
+			var n string
+			_ = rows.Scan(&n)
+			out += n + ","
+		}
+		return out
+	}
+	wantJobs := "id,name,source_config,dest_config,schedule,enabled,last_run_at,last_run_state,last_run_error,created_at,updated_at,filters,delete_extra,"
+	wantRuns := "id,job_id,method,state,error,started_at,finished_at,bytes,files,skipped,deleted,error_count,error_samples,"
+	if got := cols("sync_runs"); got != wantRuns {
+		t.Errorf("sync_runs columns changed: %s", got)
+	}
+	if got := cols("sync_jobs"); got != wantJobs {
+		t.Errorf("sync_jobs columns changed: %s", got)
+	}
+	s.Close()
+	s, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.GetSyncJob(ctx, "sync_old")
+	if err != nil || string(got.DestConfig) != `{"type":"s3","sink":"primary"}` {
+		t.Fatalf("reopened job: %v %+v", err, got)
+	}
+}

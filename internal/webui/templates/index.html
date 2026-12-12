@@ -33,6 +33,8 @@
   .chart svg { display: block; width: 100%; height: 120px; }
   .chart rect.bar:hover { opacity: .75; }
   .totals span { margin-right: 1.25rem; }
+  .copy-progress { margin-top: .3rem; font-size: .85em; }
+  .copy-progress progress { width: 12rem; vertical-align: middle; }
   .err-samples { color: #a33; font-size: .85em; white-space: pre-wrap; }
   #error-banner { color: #b33; display: none; margin: .5rem 0; }
   button.primary { background: #2a78d6; color: #fff; border: 1px solid #2a78d6; border-radius: 4px; padding: .3rem .7rem; }
@@ -678,6 +680,7 @@ function renderSyncJobs() {
     var lr = el('td');
     lr.appendChild(el('span', { 'class': 'badge badge-' + (j.lastRunState || 'never') }, j.lastRunState || 'never run'));
     if (j.lastRunError) lr.appendChild(el('div', { 'class': 'err-samples' }, j.lastRunError));
+    if (j.progress) lr.appendChild(progressView(j.progress));
     tr.appendChild(lr);
     var act = el('td', { 'class': 'actions' });
     act.appendChild(button('Run now', function () { runSync(j.id, this); }));
@@ -698,11 +701,25 @@ function runNow(id, btn) {
     .then(function () { return loadAll(); }).then(loadStats)
     .catch(function (e) { alert(e.message); if (btn) { btn.disabled = false; btn.textContent = 'Run now'; } });
 }
+// progressView is the live state of an off-site (restic) copy.
+function progressView(p) {
+  var box = el('div', { 'class': 'copy-progress' });
+  var bar = el('progress', { max: '100', value: String(Math.round(p.percent || 0)) });
+  box.appendChild(bar);
+  var words = p.phase === 'mirror' ? 'fetching the bucket' : p.phase === 'backup' ? Math.round(p.percent || 0) + '% — ' + fmtBytes(p.bytesDone) + ' of ' + fmtBytes(p.bytesTotal) : p.phase;
+  box.appendChild(el('span', {}, ' ' + words + (p.firstRun ? ' · first copy, rate-limited' : '')));
+  return box;
+}
 function runSync(id, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }
+  // The run request blocks until the copy ends; poll the job list meanwhile so
+  // an off-site copy's progress bar moves.
+  var poll = setInterval(function () {
+    api('v1/sync-jobs').then(jsonOrThrow('sync jobs')).then(function (j) { S.syncJobs = j || []; renderSyncJobs(); }).catch(function () {});
+  }, 3000);
   api('v1/sync-jobs/' + encodeURIComponent(id) + ':run', 'POST').then(jsonOrThrow('sync'))
-    .then(function () { return loadAll(); }).then(loadStats)
-    .catch(function (e) { alert(e.message); if (btn) { btn.disabled = false; btn.textContent = 'Run now'; } });
+    .then(function () { clearInterval(poll); return loadAll(); }).then(loadStats)
+    .catch(function (e) { clearInterval(poll); alert(e.message); if (btn) { btn.disabled = false; btn.textContent = 'Run now'; } });
 }
 function setEnabled(kind, obj, on) {
   api('v1/' + kind + '/' + encodeURIComponent(obj.id), 'PUT', { enabled: on }).then(jsonOrThrow(on ? 'enable' : 'disable')).then(loadAll)
@@ -914,13 +931,16 @@ var EP_HELP = {
   dir: 'A directory inside the backup-stack pod (only useful for a volume mounted into it).',
   ssh: 'A directory on another machine, over SSH with the backup-stack-ssh key.',
   s3: 'A bucket: one of the configured destinations, or any S3 endpoint with its own keys.',
+  restic: 'An encrypted off-site repository (restic over SFTP). Encrypted here before it leaves; the password, key and host key come from the backup-stack-offsite Secret, never from this form. Source must be an S3 bucket.',
 };
 function endpointEditor(rootId, e) {
   e = e || { type: 'ssh' };
   if (!e.type) e.type = 's3';
   var root = document.getElementById(rootId); root.innerHTML = '';
   var typeSel = el('select', { 'data-k': 'type' });
-  [['ssh', 'A directory on a host (SSH)'], ['s3', 'An S3 bucket'], ['dir', 'A directory in the backup-stack pod']].forEach(function (o) { typeSel.appendChild(el('option', { value: o[0] }, o[1])); });
+  var kinds = [['ssh', 'A directory on a host (SSH)'], ['s3', 'An S3 bucket'], ['dir', 'A directory in the backup-stack pod']];
+  if (rootId === 'se-dst') kinds.push(['restic', 'An encrypted off-site repository (restic)']);
+  kinds.forEach(function (o) { typeSel.appendChild(el('option', { value: o[0] }, o[1])); });
   typeSel.value = e.type;
   var help = el('div', { 'class': 'help' }, EP_HELP[e.type]);
   var fields = el('div');
@@ -941,6 +961,10 @@ function endpointEditor(rootId, e) {
       f('Host and port', 'addr', e.addr, 'wopr.local:22', 'host:port of the machine, reachable from the backup-stack pod.');
       f('User', 'user', e.user, 'chris', 'Its authorized_keys must hold backup-stack\'s public key.');
       f('Directory', 'path', e.path, '/srv/photos', 'Absolute path. On the destination side it is created if missing.');
+    } else if (typeSel.value === 'restic') {
+      f('Host and port', 'addr', e.addr, 'pi-sf.example:22', 'The off-site host, reachable from the backup-stack pod.');
+      f('User', 'user', e.user, 'backup-offsite', 'The key-only, chrooted SFTP account on that host.');
+      f('Repository directory', 'path', e.path, '/repo', 'Absolute path as the chrooted account sees it.');
     } else if (typeSel.value === 's3') {
       var d = el('div', { 'class': 'field' });
       d.appendChild(el('label', {}, 'Destination'));
@@ -1052,7 +1076,8 @@ if (!proxied && !getToken()) { prompted = true; setToken(); } else { loadStats()
   <td>{{if .Job.Delete}}yes{{else}}no{{end}}</td>
   <td>{{if .Job.Schedule}}{{.Job.Schedule}}{{else}}manual{{end}}</td>
   <td><span class="badge badge-{{if .Job.LastRunState}}{{.Job.LastRunState}}{{else}}never{{end}}">{{if .Job.LastRunState}}{{.Job.LastRunState}}{{else}}never run{{end}}</span>
-      {{if .Job.LastRunError}}<div class="err-samples">{{.Job.LastRunError}}</div>{{end}}</td>
+      {{if .Job.LastRunError}}<div class="err-samples">{{.Job.LastRunError}}</div>{{end}}
+      {{if .Progress}}<div class="copy-progress"><progress max="100" value="{{.PercentInt}}"></progress> {{.PercentInt}}% ({{.Progress.Phase}})</div>{{end}}</td>
   <td><button type="button" onclick="runSync('{{.Job.ID}}')">Run now</button>
       <button type="button" onclick="showHistory('{{.Job.ID}}')">History</button></td>
 </tr>
