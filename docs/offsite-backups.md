@@ -49,7 +49,9 @@ Per job, in `destConfig`: `keepDaily` 14, `keepWeekly` 8, `keepMonthly` 12 (the
 defaults). Note restic also always keeps the oldest snapshot of the oldest
 kept week/month. Prune (which frees disk) happens in the weekly maintenance
 run, not nightly, because pruning over a slow link is expensive.
-A deeper check — `restic check --read-data` reads everything — is a manual
+Note the weekly check is a **sample** (5% of pack data), so a given corrupt
+pack is found only with some probability in any one week; over several weeks
+the whole repository is covered statistically. A deeper check — `restic check --read-data` reads everything — is a manual
 job (see below), not scheduled.
 
 ### Bandwidth and progress
@@ -224,10 +226,18 @@ update the Secret.
   jobs, with a message saying which setting is absent.
 - Rolling back to a build without this feature fails only the restic job (its
   endpoint type is unknown); there is no schema change.
-- Tests: `make test-offsite` (needs `restic`; set `RESTIC=/path`). CI runs it
-  with `BACKUP_TEST_REQUIRE_RESTIC=1` so a missing binary is an error, not a skip.
+- Tests: the restic-backed tests (incremental, retention, weekly check,
+  restore, wrong password, secret leakage) **skip** under plain `go test ./...`
+  when `restic` is not on PATH (the skip is listed with `-v`). Run
+  `make test-offsite` (set `RESTIC=/path` if needed) to make a missing binary a
+  failure (`BACKUP_TEST_REQUIRE_RESTIC=1`). `.github/workflows/ci.yml` installs
+  the pinned restic (sha256-checked) and runs that target.
 
 ## Person-approved steps (nothing here is done by this change)
+
+Note: the staging volume (PVC `backup-stack-offsite-staging`) is a required
+volume of the Deployment, so the pod stays Pending until it binds, even if no
+off-site job is configured. Check the storage class first.
 
 1. Review and merge the change (it gets an independent security review).
 2. Generate the repository password and SSH key pair (above); store the password

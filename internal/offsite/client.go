@@ -68,7 +68,7 @@ func (c *Client) Prepare() error {
 		}
 		b, err := os.ReadFile(f)
 		if err != nil {
-			return fmt.Errorf("off-site: read %s: %w", Redact(f, nil), errors.Unwrap(err))
+			return fmt.Errorf("off-site: read %s: %w", Redact(f, nil), err)
 		}
 		c.secrets = append(c.secrets, string(b))
 		for _, line := range strings.Split(string(b), "\n") {
@@ -106,7 +106,7 @@ func (c *Client) Run(ctx context.Context, args []string, onLine func([]byte)) (R
 		return Result{}, err
 	}
 	if err := cmd.Start(); err != nil {
-		return Result{}, fmt.Errorf("off-site: start restic: %w", errors.Unwrap(err))
+		return Result{}, fmt.Errorf("off-site: start restic: %w", err)
 	}
 	var res Result
 	outTail := &tailBuffer{max: 4 << 10}

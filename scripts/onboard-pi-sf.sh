@@ -94,6 +94,8 @@ else
     useradd --system --user-group --home-dir "$BASE" --no-create-home --shell /usr/sbin/nologin "$USER_NAME"
 fi
 if id "$USER_NAME" >/dev/null 2>&1; then
+  # '*' (not '!') so key auth works even with sshd "UsePAM no"; still no password login.
+  act "set password field to '*' (key-only)" usermod -p '*' "$USER_NAME"
   groups=$(id -nG "$USER_NAME")
   for g in sudo wheel adm root; do
     case " $groups " in *" $g "*) die "$USER_NAME is in group $g; remove it: gpasswd -d $USER_NAME $g" ;; esac

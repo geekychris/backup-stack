@@ -477,7 +477,9 @@ func TestPruneOnlyInMaintenance(t *testing.T) {
 
 func TestWeeklyCheck(t *testing.T) {
 	g := newRig(t, sftptest.Restic(t), nil)
-	g.objs.put("a", strings.Repeat("alpha", 1000), t0)
+	// Incompressible content, so the data pack is unambiguously the largest
+	// file (tree packs are tiny and metadata may be served from the cache).
+	g.objs.put("a", rnd(t, 8192), t0)
 	run1 := g.run()
 	g.mustSucceed(run1)
 	if run1.Method != MethodResticMaint {
@@ -498,12 +500,16 @@ func TestWeeklyCheck(t *testing.T) {
 
 	// Corrupt a data pack: the next maintenance run fails.
 	var pack string
+	var packSize int64
 	_ = filepath.Walk(filepath.Join(g.repo, "data"), func(p string, info os.FileInfo, err error) error {
-		if err == nil && !info.IsDir() && pack == "" {
-			pack = p
+		if err == nil && !info.IsDir() && info.Size() > packSize {
+			pack, packSize = p, info.Size()
 		}
 		return nil
 	})
+	if pack == "" || packSize < 4096 {
+		t.Fatalf("no data pack found (largest %d bytes)", packSize)
+	}
 	b, err := os.ReadFile(pack)
 	if err != nil {
 		t.Fatal(err)
